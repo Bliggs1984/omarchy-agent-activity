@@ -25,7 +25,10 @@ started, a short plain-English summary of it, and the CPU and memory it uses.
   name when the summary doesn't already say it, plus its age, CPU and memory.
   When a command hands its work to other programs, a second line names them,
   such as "↳ encode.py › ffmpeg": the scripts and programs from the command down
-  to the busiest one, by name only. Finished commands stay for 20
+  to the busiest one, by name only. A script's name is read only from the
+  place where the interpreter expects it, never from an option's value; when an
+  interpreter option isn't recognised, only the interpreter (python3, node, ...)
+  is named. Finished commands stay for 20
   seconds, ticked and dimmed. Background jobs that outlive the shell that
   started them are still credited to the right Claude Code session.
 - **MCP servers** the agent keeps running, on one line.
