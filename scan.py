@@ -284,27 +284,220 @@ def proc_label(text, prog):
 
 _SCRIPT_EXT = re.compile(r"\.(?:py|pyw|js|mjs|cjs|ts|mts|rb|pl|php|sh|bash)$", re.I)
 _HASH_TAIL = re.compile(r"-[0-9a-f]{6,}$")      # Rust test binaries: aiwidget-3f9c2e1b7a6d5c4e
-_INLINE = ("-c", "-e", "-p", "--eval", "--print", "-")
 
 
-def work_label(comm, args):
+class _Argv:
+    """An interpreter's own options, to find where its script is. Short options
+    are letters: `value` ones take the rest of the word or the next argument
+    (always the next one if `next_word`, as in bash and dash, and the letters
+    after them are still options), `inline` ones mean the code is on the command
+    line (no script file), `stdin` ones mean it is read from standard input. An
+    option in no list could take a value or not, so the script's position is
+    unknown. `exact`: --name=value is passed over only for a known name (fish
+    takes --comm for --command). `dash_ends`: a lone "-" ends the options, as
+    "--" does, instead of meaning stdin. `one_dash`: long options may also be
+    spelled with one dash (bash -noprofile), and only come before short ones.
+    `underscores`: --a_b is --a-b (node)."""
+
+    def __init__(self, value="", flags="", inline="", stdin="", module="",
+                 long_value=(), long_flags=(), long_inline=(), flag_prefixes=(), run=(),
+                 plus=False, next_word=False, exact=False, dash_ends=False, one_dash=False,
+                 underscores=False):
+        self.value, self.flags, self.inline, self.stdin, self.module = value, flags, inline, stdin, module
+        self.long_value, self.long_flags, self.long_inline = set(long_value), set(long_flags), set(long_inline)
+        self.flag_prefixes, self.run, self.plus = flag_prefixes, set(run), plus
+        self.next_word, self.exact, self.dash_ends, self.one_dash = next_word, exact, dash_ends, one_dash
+        self.underscores = underscores
+
+
+_SH_LONG = ("--login", "--norc", "--noprofile", "--posix", "--noediting", "--restricted", "--verbose",
+            "--debug", "--debugger", "--dump-strings", "--dump-po-strings", "--pretty-print")
+_HELP = ("--help", "--version")         # print and exit: no script runs
+_SH = _Argv(value="oO", flags="abefhiklmnprtuvxBCDEHIPTV", inline="c", stdin="s", plus=True,
+            next_word=True, dash_ends=True, one_dash=True, long_value=("--rcfile", "--init-file"), long_flags=_SH_LONG,
+            long_inline=_HELP)
+_ARGV = {
+    "python": _Argv(value="WX", flags="bBdEiIOPqRsSuvx", inline="chV?", module="m",
+                    long_value=("--check-hash-based-pycs",),
+                    long_inline=_HELP + ("--help-env", "--help-xoptions", "--help-all")),
+    "node": _Argv(value="rC", flags="i", inline="epchv",
+                  long_value=("--require", "--import", "--loader", "--experimental-loader", "--conditions",
+                              "--inspect-port", "--debug-port", "--title",
+                              "--input-type", "--icu-data-dir", "--openssl-config", "--redirect-warnings",
+                              "--report-dir", "--report-directory", "--report-filename", "--report-signal",
+                              "--diagnostic-dir", "--disable-warning", "--dns-result-order", "--heapsnapshot-signal",
+                              "--max-http-header-size", "--unhandled-rejections", "--watch-path",
+                              "--test-reporter", "--test-reporter-destination", "--test-name-pattern",
+                              "--test-skip-pattern", "--test-concurrency", "--test-timeout", "--test-shard",
+                              "--cpu-prof-dir", "--cpu-prof-name", "--heap-prof-dir", "--heap-prof-name",
+                              "--allow-fs-read", "--allow-fs-write",
+                              "--localstorage-file", "--secure-heap", "--secure-heap-min",
+                              "--trace-event-categories", "--trace-event-file-pattern", "--use-largepages"),
+                  long_flags=("--inspect", "--inspect-brk", "--inspect-wait", "--enable-source-maps", "--trace-warnings",
+                              "--trace-deprecation", "--trace-uncaught", "--trace-exit", "--trace-sigint",
+                              "--throw-deprecation", "--pending-deprecation", "--expose-gc", "--watch",
+                              "--watch-preserve-output", "--test-only", "--experimental-strip-types",
+                              "--experimental-transform-types", "--experimental-vm-modules", "--experimental-wasm-modules",
+                              "--experimental-require-module", "--experimental-detect-module",
+                              "--experimental-test-coverage", "--abort-on-uncaught-exception", "--preserve-symlinks",
+                              "--preserve-symlinks-main", "--frozen-intrinsics", "--insecure-http-parser", "--prof",
+                              "--cpu-prof", "--heap-prof", "--use-openssl-ca", "--use-bundled-ca", "--zero-fill-buffers",
+                              "--interactive", "--permission", "--experimental-permission", "--jitless"),
+                  # Modes that run something other than the script operand: building a
+                  # binary or snapshot, a URL entry (data: is code), the test runner.
+                  long_inline=_HELP + ("--eval", "--print", "--check", "--run", "--v8-options",
+                                       "--experimental-sea-config", "--build-sea", "--build-snapshot",
+                                       "--build-snapshot-config", "--snapshot-blob", "--entry-url", "--test",
+                                       "--prof-process",
+                                       # files that can set NODE_OPTIONS (--snapshot-blob, --entry-url)
+                                       "--env-file", "--env-file-if-exists", "--config-file",
+                                       "--experimental-config-file", "--experimental-default-config-file"),
+                  flag_prefixes=("--no-",), underscores=True),
+    "bun": _Argv(value="rdl", flags="bi", inline="ephv", run=("run",),
+                 long_value=("--preload", "--require", "--import", "--define", "--loader", "--env-file", "--cwd",
+                             "--tsconfig-override", "--conditions", "--port", "--main-fields",
+                             "--extension-order", "--jsx-factory", "--jsx-fragment", "--jsx-import-source",
+                             "--jsx-runtime", "--shell", "--filter", "--console-depth", "--title",
+                             "--unhandled-rejections", "--dns-result-order", "--max-http-header-size", "--user-agent"),
+                 long_flags=("--hot", "--watch", "--smol", "--bun", "--silent", "--prefer-offline", "--prefer-latest",
+                             "--inspect", "--inspect-brk", "--inspect-wait", "--if-present", "--expose-gc",
+                             "--zero-fill-buffers", "--verbose"),
+                 long_inline=_HELP + ("--eval", "--print", "--revision"), flag_prefixes=("--no-",)),
+    "deno": _Argv(value="cL", flags="ARWNESIPqr", inline="hV", run=("run",),
+                  long_value=("--config", "--import-map", "--cert", "--location", "--seed", "--ext", "--log-level",
+                              "--preload"),
+                  long_flags=("--check", "--reload", "--quiet", "--watch", "--watch-hmr", "--cached-only", "--frozen",
+                              "--inspect", "--inspect-brk", "--inspect-wait", "--env-file", "--node-modules-dir",
+                              "--vendor"),
+                  long_inline=_HELP, flag_prefixes=("--allow-", "--deny-", "--unstable", "--no-")),
+    "fish": _Argv(value="CdDfop", flags="ilnNP", inline="chv",
+                  long_value=("--init-command", "--debug", "--debug-output", "--debug-stack-frames", "--profile",
+                              "--profile-startup", "--features"),
+                  long_flags=("--interactive", "--login", "--no-execute", "--no-config", "--private"),
+                  long_inline=_HELP + ("--command",), exact=True),
+    "zsh": _Argv(value="o", flags="0123456789adefghijklmnpqrtuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", inline="c",
+                 stdin="s", plus=True, dash_ends=True, long_inline=_HELP),
+}
+
+
+def _interpreter(comm):
+    if comm in SHELLS:
+        return _ARGV.get(comm, _SH)
+    if comm.startswith("python"):
+        return _ARGV["python"]
+    if comm.endswith("MainThread"):
+        return _ARGV["node"]
+    return _ARGV.get(comm)
+
+
+def _script_arg(spec, args):
+    """The script `args` runs: ("script", word), ("module", name), (None, "") when
+    there is none, or ("unknown", "") when an option hides where it would be. A
+    value is never a script.
+    `args` must keep empty words: dropping one would shift every later word."""
+    i, seen_run, seen_short = 1, False, False
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--" or a == "-" and spec.dash_ends:
+            return ("script", args[i]) if i < len(args) else (None, "")
+        if a == "-":
+            return None, ""
+        if spec.one_dash and a[:1] == "-" and a[:2] != "--" and not seen_short and ("-" + a).partition("=")[0] in (
+                spec.long_value | spec.long_flags | spec.long_inline):
+            a = "-" + a
+        if a.startswith("--"):
+            if spec.one_dash and seen_short:
+                return "unknown", ""            # bash: long options only before short ones
+            name = a.partition("=")[0]
+            if spec.underscores:
+                name = name.replace("_", "-")
+            known = name in spec.long_value or name in spec.long_flags or name.startswith(spec.flag_prefixes)
+            if name in spec.long_inline:
+                return None, ""
+            if "=" in a and (known or not spec.exact) or name in spec.long_flags or name.startswith(spec.flag_prefixes):
+                continue
+            if name in spec.long_value:
+                i += 1
+                continue
+            return "unknown", ""                # may or may not take the next word
+        if len(a) > 1 and (a[:1] == "-" or spec.plus and a[:1] == "+"):
+            seen_short = True
+            for j, ch in enumerate(a[1:], 2):
+                if ch in spec.inline or ch in spec.stdin:
+                    return None, ""
+                if ch == spec.module or ch in spec.value:
+                    if spec.next_word or j == len(a):
+                        val = args[i] if i < len(args) else ""
+                        i += 1
+                    else:
+                        val = a[j:]
+                    if ch == spec.module:
+                        return "module", val
+                    if ch == "o" and spec.stdin and "stdin" in val.lower().replace("_", ""):
+                        # dash -o stdin, zsh -o shin_stdin: same as -s; +o or zsh's "no" turns it off
+                        name = val.lower().replace("_", "")
+                        off = (a[0] == "+") != name.startswith("no")
+                        name = name[2:] if name.startswith("no") else name
+                        if name not in ("stdin", "shinstdin"):
+                            return "unknown", ""
+                        if not off:
+                            return None, ""
+                    if spec.next_word:
+                        continue                # bash -ox pipefail: x is still an option
+                    break
+                if ch not in spec.flags:
+                    return "unknown", ""
+            continue
+        if a in spec.run and not seen_run:      # bun run x.ts, deno run x.ts
+            seen_run = True
+            continue
+        return "script", a
+    return None, ""
+
+
+# A word that a URL parser would read as a URL (it skips leading spaces and controls).
+_URLISH = re.compile(r"^[\x00-\x20]*(?:[A-Za-z][A-Za-z0-9+.-]*:(?://|/)|data:|blob:)", re.I)
+# The only URL shown: deno's plain http(s) script URL, by its file name.
+_SCRIPT_URL = re.compile(r"https?://[A-Za-z0-9.-]+(?::\d+)?/(?:[A-Za-z0-9._~%!$&'()*+,;=@-]*/)*"
+                         r"([A-Za-z0-9_][A-Za-z0-9._-]*)(?:[?#].*)?", re.I | re.S)
+
+
+def work_label(comm, args, node_options=""):
     """One word for a process inside a task, for the "↳ encode.py › ffmpeg" line:
     the script a shell or interpreter runs, otherwise the program's name. None for
-    a shell that runs no script file. A flag's value is never taken for a script."""
-    shell = comm in SHELLS
-    if shell or is_launcher(comm):
-        prev = args[0] if args else ""
-        for i, a in enumerate(args[1:], 1):
-            if a in _INLINE:
-                break
-            if a == "-m" and comm.startswith("python"):
-                module = args[i + 1] if i + 1 < len(args) else ""
-                return redact(_name(module))[:24] or None
-            if not a.startswith("-") and (_SCRIPT_EXT.search(a) or ("/" in a and not prev.startswith("-"))):
-                return redact(_name(a))[:24] or None
-            prev = a
-        if shell:
+    a shell that runs no script file. Only the script's own position is read, past
+    the interpreter's options and their values; if an option is not known, the
+    position is unknown and only the interpreter (or shell) is named. For node,
+    `node_options` is its NODE_OPTIONS (see node_options(); None if unreadable),
+    which can make the operand something other than the script."""
+    spec = _interpreter(comm)
+    if spec:
+        kind, a = _script_arg(spec, args)
+        node = spec is _ARGV["node"]
+        if node and (node_options is None or re.search(r"snapshot.blob|entry.url", node_options)):
+            kind = "unknown"
+        u = re.sub(r"[\t\n\r]", "", a)         # a URL parser drops these anywhere
+        if kind == "script" and (_URLISH.match(u) or (comm == "deno" or node) and re.match(r"[\x00-\x20]*[A-Za-z][A-Za-z0-9+.-]*:", u)):
+            # deno run https://host/src/main.ts?x=/y shows main.ts: a script file
+            # name from a plain URL's path, never its host, credentials or query.
+            # Anything else URL-like (data:, npm:, odd forms) names the interpreter.
+            m = comm == "deno" and _SCRIPT_URL.fullmatch(a)
+            a = "/" + m.group(1) if m and _SCRIPT_EXT.search(m.group(1)) else ""
+            if not a:
+                kind = "unknown"
+        if kind == "script" and re.search(r"[?#]", a):
+            # Read as a URL (an env or config file can turn on node's --entry-url),
+            # the name after a "/" in the query or fragment is not the script's.
+            kind = "unknown"
+        if kind == "module" and _name(a):
+            return redact(_name(a))[:24]
+        if kind == "script" and (_SCRIPT_EXT.search(a) or "/" in a):
+            return redact(_name(a))[:24] or None
+        if comm in SHELLS and kind != "unknown":
             return None
+        if comm.endswith("MainThread"):
+            return "node"
     return redact(_HASH_TAIL.sub("", _name(comm)))[:24] or None
 
 
@@ -530,7 +723,12 @@ def read_cmdline(pid):
             raw = f.read(MAX_CMD * 2)
     except OSError:
         return []
-    return [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+    # Empty words are kept: work_label counts positions. Only the terminator's goes,
+    # and a word cut short by the read limit, which would be the wrong name.
+    words = raw.split(b"\0")
+    if words[-1] == b"" or len(raw) == MAX_CMD * 2:
+        words.pop()
+    return [a.decode("utf-8", "replace") for a in words]
 
 
 def read_env(pid, keys):
@@ -546,6 +744,19 @@ def read_env(pid, keys):
         if k in keys:
             out[k] = v.decode("utf-8", "replace")
     return out
+
+
+def node_options(pid):
+    """Every NODE_OPTIONS entry in the process's environment, joined, with quotes
+    and backslashes removed (node unquotes and unescapes; removing more only errs
+    towards naming node); None if it can't be read."""
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    vals = [item[13:] for item in raw.split(b"\0") if item.startswith(b"NODE_OPTIONS=")]
+    return re.sub(r"[\"'\\]", "", b" ".join(vals).decode("utf-8", "replace"))
 
 
 def owned(pid):
@@ -591,11 +802,12 @@ class Scanner:
         self.seen_tasks = {}    # agent key -> {task key: task dict}
         self.workers = {}       # task key -> [worker key, chain, last busy time], see work_chain()
 
-    def args(self, key):
+    def args(self, key, empty=False):
+        """The command line's words; empty ones only if asked (work_label)."""
         a = self.cmd.get(key)
         if a is None:
             a = self.cmd[key] = read_cmdline(key[0])
-        return a
+        return a if empty or all(a) else [w for w in a if w]
 
     def env(self, key, keys=("CLAUDE_PID", "T3CODE_THREAD_ID")):
         e = self.envc.get(key)
@@ -696,7 +908,11 @@ class Scanner:
         for p in below:
             if _base(procs[p][0]) in _WRAPPERS:
                 continue                    # timeout, sudo, a sandbox: they only run the next program
-            lbl = work_label(procs[p][0], self.args((p, procs[p][3])) if is_launcher(procs[p][0]) or procs[p][0] in SHELLS else [])
+            comm = procs[p][0]
+            args = self.args((p, procs[p][3]), True) if is_launcher(comm) or comm in SHELLS else []
+            # Read only while the chain is rebuilt, and not kept.
+            opts = node_options(p) if _interpreter(comm) is _ARGV["node"] else ""
+            lbl = work_label(comm, args, opts)
             if lbl and (not labels or labels[-1] != lbl):
                 labels.append(lbl)
         while labels and (labels[0] == prog or labels[0].lower() in said):

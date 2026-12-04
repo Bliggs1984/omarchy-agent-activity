@@ -368,6 +368,132 @@ class WorkChain(unittest.TestCase):
                                  ("ffmpeg", [], "ffmpeg")]:
             self.assertEqual(scan.work_label(comm, args), want, (comm, args))
 
+    def test_an_option_value_is_never_the_script(self):
+        # Values of the interpreter's own options are skipped, attached or not.
+        for comm, args, want in [("node", ["node", "-r", "./secret-hook.js", "app.js"], "app.js"),
+                                 ("node", ["node", "--import", "/home/u/private/loader.mjs", "srv/main.js"], "main.js"),
+                                 ("node", ["node", "--require=./hook.js", "app.js"], "app.js"),
+                                 ("node-MainThread", ["node", "--inspect", "--no-warnings", "x/y.js"], "y.js"),
+                                 ("bun", ["bun", "--preload", "./setup.ts", "run", "--hot", "src/index.ts"], "index.ts"),
+                                 ("deno", ["deno", "run", "-A", "--config", "cfg/deno.ts", "main.ts"], "main.ts"),
+                                 ("python3", ["python3", "-W", "ignore", "-X", "pycache_prefix=/t/x.py", "run.py"], "run.py"),
+                                 ("python3", ["python3", "-uWignore", "-Xdev", "job.py"], "job.py"),
+                                 ("python3", ["python3", "-B", "-m", "pytest"], "pytest"),
+                                 ("python3", ["python3", "-um", "http.server"], "http.server"),
+                                 ("python3", ["python3", "--", "-odd/name.py"], "name.py"),
+                                 ("bash", ["bash", "--rcfile", "/home/u/.secret/rc.sh", "deploy.sh"], "deploy.sh"),
+                                 ("bash", ["bash", "-eo", "pipefail", "./build.sh"], "build.sh"),
+                                 ("bash", ["bash", "+O", "extglob", "./build.sh"], "build.sh"),
+                                 ("fish", ["fish", "-C", "source ~/x.fish", "jobs/run.fish"], "run.fish"),
+                                 # The script's own arguments are not looked at.
+                                 ("node", ["node", "server", "--config", "/etc/secret/x.js"], "node"),
+                                 ("python3", ["python3", "manage", "/srv/private/data.py"], "python3"),
+                                 ("bun", ["bun", "test", "auth/login.test.ts"], "bun"),
+                                 # Unknown option: may take a value, so the position is unknown.
+                                 ("node", ["node", "--some-new-flag", "./hook.js", "app.js"], "node"),
+                                 ("python3", ["python3", "-Z", "./hook.py", "app.py"], "python3"),
+                                 ("MainThread", ["node", "--max-old-space-size", "4096", "a.js"], "node"),
+                                 ("bash", ["bash", "--unknown", "./x.sh", "y.sh"], "bash"),
+                                 ("zsh", ["zsh", "--emulate", "sh", "./main.sh"], "zsh"),
+                                 ("zsh", ["zsh", "-b", "-x", "./private.sh"], "zsh"),     # -b ends zsh's options
+                                 ("zsh", ["zsh", "+", "-x", "./private.sh"], None),
+                                 ("node", ["node", "--experimental-config-file", "./main.js", "./private.js"], "node"),
+                                 # Code on the command line or from stdin: no script file.
+                                 ("bash", ["bash", "-ec", "./run.sh"], None),
+                                 ("bash", ["bash", "-s", "./arg.sh"], None),
+                                 ("node", ["node", "--eval=1", "a.js"], "node"),
+                                 ("python3", ["python3", "-", "a.py"], "python3"),
+                                 # An empty value still holds its place.
+                                 ("python3", ["python3", "-X", "", "-c", "input() #/private.py"], "python3"),
+                                 # fish takes an abbreviation: --comm is --command.
+                                 ("fish", ["fish", "--comm=echo hi", "./private.sh"], "fish"),
+                                 # Shell options that read the script from stdin by name.
+                                 ("zsh", ["zsh", "-o", "shin_stdin", "./private.sh"], None),
+                                 ("zsh", ["zsh", "-oSHINSTDIN", "./private.sh"], None),
+                                 ("dash", ["dash", "-o", "stdin", "./private.sh"], None),
+                                 ("dash", ["dash", "+o", "stdin", "./main.sh"], "main.sh"),
+                                 ("zsh", ["zsh", "-o", "no_shin_stdin", "./main.sh"], "main.sh"),
+                                 ("zsh", ["zsh", "-o", "stdinfoo", "./main.sh"], "zsh"),
+                                 # bash and dash take -o's name from the next word; later letters are options.
+                                 ("bash", ["bash", "-ox", "pipefail", "./build.sh"], "build.sh"),
+                                 ("bash", ["bash", "-", "./build.sh"], "build.sh"),
+                                 # bash also spells its long options with one dash.
+                                 ("bash", ["bash", "-noprofile", "./a.sh", "x", "./token.sh"], "a.sh"),
+                                 ("sh", ["sh", "-norc", "-rcfile", "./rc.sh", "./b.sh"], "b.sh"),
+                                 ("bash", ["bash", "-posix", "./run.sh"], "run.sh"),
+                                 # ... but only before short options: then -rcfile is -r -c -f ...
+                                 ("bash", ["bash", "--norc", "-x", "-rcfile", "code", "./private.js"], None),
+                                 ("bash", ["bash", "-x", "--norc", "./a.sh"], "bash"),
+                                 # URL parsers drop tabs and newlines anywhere.
+                                 ("deno", ["deno", "run", "da\tta:text/javascript,0//private.js"], "deno"),
+                                 ("node", ["node", "--entry_url=true", "fi\tle:/srv/main.js?next=/private.js"], "node"),
+                                 # node reads --a_b as --a-b; modes that don't run the operand.
+                                 ("node", ["node", "--experimental_sea_config=./sea.json", "./private.js"], "node"),
+                                 ("node", ["node", "--build-snapshot-config=./s.json", "./private.js"], "node"),
+                                 ("node", ["node", "--build-sea=./sea.json", "./private.js"], "node"),
+                                 ("node", ["node", "--test", "./suite"], "node"),
+                                 ("node", ["node", "--prof-process=1", "./profile.js"], "node"),
+                                 ("node", ["node", "--snapshot-blob=./s.blob", "./private.js"], "node"),
+                                 ("node", ["node", "--env-file=.env", "./a.js?next=/private.js"], "node"),
+                                 ("python3", ["python3", "./a.py#/private.py"], "python3"),
+                                 ("python3", ["python3", "-m", ""], "python3"),
+                                 # Option files can set NODE_OPTIONS (--snapshot-blob, --entry-url).
+                                 ("node", ["node", "--env-file=.env", "./private.js"], "node"),
+                                 ("node", ["node", "--env-file-if-exists", ".env", "./private.js"], "node"),
+                                 ("node", ["node", "--experimental-config-file=c.json", "./private.js"], "node"),
+                                 ("node", ["node", "--import=./l.mjs", "https:private.js"], "node"),
+                                 # URLs: the path's name, never the query; data: is inline code.
+                                 ("deno", ["deno", "run", "data:application/javascript,0//private.ts"], "deno"),
+                                 ("deno", ["deno", "run", "https://example.com/main.ts?next=/private.ts"], "main.ts"),
+                                 ("deno", ["deno", "run", "https://example.com#/private.ts"], "deno"),
+                                 ("deno", ["deno", "run", "https://alice:secret@example.com/"], "deno"),
+                                 ("deno", ["deno", "run", "https://example.com:8443/?x=/p.ts"], "deno"),
+                                 ("deno", ["deno", "run", "https://u:p@example.com/src/main.ts"], "deno"),
+                                 ("python3", ["python3", "app:worker.py"], "app:worker.py"),
+                                 ("deno", ["deno", "run", "https:///alice:secret@example.com"], "deno"),
+                                 ("deno", ["deno", "run", " https://example.com/main.ts?next=/private.ts"], "deno"),
+                                 ("deno", ["deno", "run", "https://example.com/a/b/main.ts#x"], "main.ts"),
+                                 ("node", ["node", "--entry-url=true", "data:text/javascript,0//private.js"], "node"),
+                                 ("node", ["node", "--entry-url", "file:///srv/app/x.js"], "node"),
+                                 ("node", ["node", "--experimental-sea-config", "./sea.json", "./private.js"], "node"),
+                                 ("python3", ["python3", "--version", "./private.py"], "python3"),
+                                 ("bash", ["bash", "--help", "./private.sh"], None),
+                                 # Options whose separate value isn't certain: the interpreter only.
+                                 ("deno", ["deno", "run", "--lock", "main.ts", "/srv/private/arg.ts"], "deno"),
+                                 ("bun", ["bun", "-c", "app.ts", "/srv/private/arg.ts"], "bun")]:
+            self.assertEqual(scan.work_label(comm, args), want, (comm, args))
+
+    def test_node_options_that_change_the_operand(self):
+        for opts in ("--snapshot-blob=s.blob", "--snapshot_blob s.blob", "--entry-url"):
+            self.assertEqual(scan.work_label("node", ["node", "./private.js"], opts), "node", opts)
+        self.assertEqual(scan.work_label("node", ["node", "./app.js"], "--max-old-space-size=4096"), "app.js")
+        self.assertEqual(scan.work_label("node", ["node", "./app.js"], None), "node")   # unreadable
+        for env in (b'NODE_OPTIONS=--snap"shot"-blob=./s.blob\0', b'NODE_OPTIONS="--snap\\shot-blob" s.blob\0',
+                    b"NODE_OPTIONS=--snapshot-blob=./s.blob\0NODE_OPTIONS=\0"):
+            with mock.patch("builtins.open", mock.mock_open(read_data=b"HOME=/h\0" + env)):
+                opts = scan.node_options(1)
+            self.assertEqual(scan.work_label("node", ["node", "./private.js"], opts), "node", env)
+        self.assertIsNone(scan.node_options(2 ** 31))      # no such process
+
+    def test_empty_arguments_keep_their_place(self):
+        raw = b"python3\0-X\0\0-c\0input() #/private.py\0"
+        with mock.patch("builtins.open", mock.mock_open(read_data=raw)):
+            words = scan.read_cmdline(1)
+        self.assertEqual(words, ["python3", "-X", "", "-c", "input() #/private.py"])
+        self.assertEqual(scan.work_label("python3", words), "python3")
+        s = scan.Scanner()
+        s.cmd[(1, 0)] = words
+        self.assertEqual(s.args((1, 0)), ["python3", "-X", "-c", "input() #/private.py"])   # as before, elsewhere
+        self.assertEqual(s.args((1, 0), True), words)
+
+    def test_a_word_cut_by_the_read_limit_is_dropped(self):
+        raw = (b"python3\0-X\0" + b"x" * scan.MAX_CMD * 2)[:scan.MAX_CMD * 2 - 16] + b"\0./stage/main.py"
+        self.assertEqual(len(raw), scan.MAX_CMD * 2)
+        with mock.patch("builtins.open", mock.mock_open(read_data=raw)):
+            words = scan.read_cmdline(1)
+        self.assertEqual(len(words), 3)
+        self.assertEqual(scan.work_label("python3", words), "python3")
+
 
 class MainLoop(unittest.TestCase):
     def test_survives_scan_errors(self):
