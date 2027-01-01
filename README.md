@@ -98,3 +98,7 @@ monitor, so each extra monitor should run one more scanner.
 ## License
 
 MIT
+
+## Author
+
+Made by [Brett Blignaut](https://brettblignaut.com), a video editor and motion designer in Sydney. See [his other tools](https://brettblignaut.com/ai-work).
